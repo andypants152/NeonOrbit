@@ -128,6 +128,9 @@ const endPointer = (event) => {
 canvas.addEventListener('pointerup', endPointer, { passive: false });
 canvas.addEventListener('pointercancel', endPointer, { passive: false });
 canvas.addEventListener('pointerleave', endPointer, { passive: false });
+canvas.addEventListener('contextmenu', (event) => {
+  event.preventDefault();
+});
 
 window.addEventListener('keydown', (event) => {
   if (event.code === 'Space') {
@@ -150,6 +153,14 @@ window.addEventListener('keyup', (event) => {
     inputState.enterPressed = false;
   }
 });
+
+document.addEventListener(
+  'gesturestart',
+  (event) => {
+    event.preventDefault();
+  },
+  { passive: false }
+);
 
 const clearFrame = (backgroundAlpha = 1) => {
   if (backgroundAlpha >= 1) {
