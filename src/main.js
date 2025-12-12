@@ -14,6 +14,8 @@ let backgroundGradient = null;
 let hasPointerInput = false;
 let pointerJustPressed = false;
 let enterWasPressed = false;
+let score = 0;
+let highScore = 0;
 
 const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
 
@@ -188,9 +190,39 @@ const MAX_TRAIL_POINTS = 28;
 
 let shakeMagnitude = 0;
 const SHAKE_DECAY = 9; // per second
+const hazards = [];
+const flash = { alpha: 0 };
+
+const randomRange = (min, max) => Math.random() * (max - min) + min;
+const formatScore = (value) => Math.floor(value).toString();
+const HIGH_SCORE_KEY = 'neonOrbitHighScore';
+
+const loadHighScore = () => {
+  try {
+    const stored = localStorage.getItem(HIGH_SCORE_KEY);
+    highScore = stored ? Number(stored) || 0 : 0;
+  } catch (error) {
+    console.warn('Unable to load high score', error);
+    highScore = 0;
+  }
+};
+
+const saveHighScore = () => {
+  try {
+    localStorage.setItem(HIGH_SCORE_KEY, String(Math.floor(highScore)));
+  } catch (error) {
+    console.warn('Unable to save high score', error);
+  }
+};
+
+loadHighScore();
 
 const triggerShake = (strength = 5) => {
   shakeMagnitude = Math.min(shakeMagnitude + strength, 12);
+};
+
+const triggerFlash = (strength = 0.7) => {
+  flash.alpha = Math.min(1, flash.alpha + strength);
 };
 
 const sampleShake = (deltaTime) => {
@@ -216,6 +248,27 @@ const consumeStartInput = () => {
   return pointerStart || enterJustPressed;
 };
 
+const resetRun = () => {
+  player.angle = 0;
+  player.radius = clamp((radiusBounds.min + radiusBounds.max) / 2, radiusBounds.min, radiusBounds.max);
+  player.radialVelocity = -20;
+  trail.length = 0;
+  hazards.length = 0;
+  flash.alpha = 0;
+  shakeMagnitude = 0;
+  score = 0;
+
+  const hazardCount = 6;
+  for (let i = 0; i < hazardCount; i += 1) {
+    const radius = randomRange(radiusBounds.min + 30, radiusBounds.max - 20);
+    const arcLength = randomRange(0.35, 0.8);
+    const angularVelocity = randomRange(-1.8, 1.8);
+    const angle = randomRange(0, Math.PI * 2);
+    const thickness = randomRange(10, 18);
+    hazards.push({ radius, arcLength, angularVelocity, angle, thickness });
+  }
+};
+
 const drawStackedText = (lines) => {
   ctx.fillStyle = '#e7ecf4';
   ctx.textAlign = 'center';
@@ -238,6 +291,7 @@ const renderTitle = () => {
   drawStackedText([
     { text: 'NEON ORBIT', font: '700 36px "Segoe UI", "Helvetica Neue", Arial, sans-serif' },
     { text: 'Tap or press Enter to start', font: '400 18px "Segoe UI", "Helvetica Neue", Arial, sans-serif' },
+    { text: `High Score: ${formatScore(highScore)}`, font: '400 16px "Segoe UI", "Helvetica Neue", Arial, sans-serif' },
   ]);
 };
 
@@ -287,6 +341,7 @@ const renderPlaying = (shakeOffset) => {
   ctx.stroke();
 
   renderTrail(shakeOffset);
+  renderHazards(centerX, centerY, shakeOffset);
 
   // player
   ctx.save();
@@ -297,6 +352,17 @@ const renderPlaying = (shakeOffset) => {
   ctx.arc(x, y, PLAYER_DRAW_RADIUS, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
+
+  // score HUD
+  ctx.save();
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = '#e7ecf4';
+  ctx.font = '600 18px "Segoe UI", "Helvetica Neue", Arial, sans-serif';
+  ctx.fillText(`Score: ${formatScore(score)}`, 16 + shakeOffset.x, 16 + shakeOffset.y);
+  ctx.font = '400 14px "Segoe UI", "Helvetica Neue", Arial, sans-serif';
+  ctx.fillText(`High: ${formatScore(highScore)}`, 16 + shakeOffset.x, 38 + shakeOffset.y);
+  ctx.restore();
 };
 
 const renderPaused = () => {
@@ -304,11 +370,36 @@ const renderPaused = () => {
 };
 
 const renderGameOver = () => {
-  drawStackedText([{ text: 'Game Over', font: '700 28px "Segoe UI", "Helvetica Neue", Arial, sans-serif' }]);
+  drawStackedText([
+    { text: 'Game Over', font: '700 28px "Segoe UI", "Helvetica Neue", Arial, sans-serif' },
+    { text: `Score: ${formatScore(score)}`, font: '600 18px "Segoe UI", "Helvetica Neue", Arial, sans-serif' },
+    { text: `High Score: ${formatScore(highScore)}`, font: '400 16px "Segoe UI", "Helvetica Neue", Arial, sans-serif' },
+  ]);
+};
+
+const renderHazards = (centerX, centerY, shakeOffset) => {
+  if (!hazards.length) return;
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255, 96, 122, 0.8)';
+  ctx.lineCap = 'round';
+  hazards.forEach((hazard) => {
+    ctx.lineWidth = hazard.thickness;
+    ctx.beginPath();
+    ctx.arc(
+      centerX + shakeOffset.x,
+      centerY + shakeOffset.y,
+      hazard.radius,
+      hazard.angle,
+      hazard.angle + hazard.arcLength
+    );
+    ctx.stroke();
+  });
+  ctx.restore();
 };
 
 const render = (deltaTime) => {
   updatePlayer(deltaTime);
+  updateHazards(deltaTime);
 
   const backgroundAlpha = gameState === GameState.PLAYING ? (justEnteredPlaying ? 1 : 0.18) : 1;
   if (justEnteredPlaying) {
@@ -336,13 +427,33 @@ const render = (deltaTime) => {
     default:
       break;
   }
+
+  if (flash.alpha > 0.01) {
+    ctx.save();
+    ctx.globalAlpha = flash.alpha;
+    ctx.fillStyle = '#d4f1ff';
+    ctx.fillRect(0, 0, viewportWidth, viewportHeight);
+    ctx.restore();
+    flash.alpha = Math.max(0, flash.alpha - deltaTime * 2.5);
+  }
 };
 
 const updateState = () => {
   if (gameState === GameState.TITLE && consumeStartInput()) {
     gameState = GameState.PLAYING;
     justEnteredPlaying = true;
+    resetRun();
+  } else if (gameState === GameState.GAMEOVER && consumeStartInput()) {
+    gameState = GameState.PLAYING;
+    justEnteredPlaying = true;
+    resetRun();
   }
+};
+
+const updateScore = (deltaTime) => {
+  if (gameState !== GameState.PLAYING) return;
+  const rate = 12; // points per second
+  score += rate * deltaTime;
 };
 
 const updatePlayer = (deltaTime) => {
@@ -376,12 +487,41 @@ const updatePlayer = (deltaTime) => {
   player.angle += player.angularVelocity * deltaTime;
 };
 
+const updateHazards = (deltaTime) => {
+  if (gameState !== GameState.PLAYING) return;
+
+  const centerX = viewportWidth / 2;
+  const centerY = viewportHeight / 2;
+
+  for (const hazard of hazards) {
+    hazard.angle += hazard.angularVelocity * deltaTime;
+    hazard.angle = (hazard.angle + Math.PI * 2) % (Math.PI * 2);
+
+    const radialHit = Math.abs(player.radius - hazard.radius) <= hazard.thickness + PLAYER_DRAW_RADIUS;
+
+    const angularDiff = Math.atan2(Math.sin(player.angle - hazard.angle), Math.cos(player.angle - hazard.angle));
+    const withinArc = Math.abs(angularDiff) <= hazard.arcLength / 2 + (PLAYER_DRAW_RADIUS / hazard.radius) * 1.2;
+
+    if (radialHit && withinArc) {
+      gameState = GameState.GAMEOVER;
+      if (score > highScore) {
+        highScore = score;
+        saveHighScore();
+      }
+      triggerShake(12);
+      triggerFlash(0.9);
+      break;
+    }
+  }
+};
+
 let lastTime = performance.now();
 const gameLoop = (timestamp) => {
   const deltaTime = (timestamp - lastTime) / 1000;
   lastTime = timestamp;
 
   updateState();
+  updateScore(deltaTime);
   render(deltaTime);
   requestAnimationFrame(gameLoop);
 };
