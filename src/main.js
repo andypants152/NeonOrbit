@@ -20,6 +20,8 @@ let restartReadyTime = 0;
 let overheat = 0;
 let runTime = 0;
 let hazardSpawnTimer = 0;
+let lastTapTime = 0;
+let lastShotTime = 0;
 
 const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
 
@@ -99,6 +101,7 @@ canvas.addEventListener(
     pointerJustPressed = true;
     updateIsPressed();
     canvas.setPointerCapture(event.pointerId);
+    checkDoubleTap();
   },
   { passive: false }
 );
@@ -191,6 +194,8 @@ const PLAYER_DRAW_RADIUS = 10;
 const radiusBounds = { min: 80, max: 260 };
 const trail = [];
 const MAX_TRAIL_POINTS = 28;
+const projectiles = [];
+const muzzleFlashes = [];
 
 let shakeMagnitude = 0;
 const SHAKE_DECAY = 9; // per second
@@ -202,6 +207,12 @@ const MIN_SPAWN_RADIUS_GAP = 60;
 const MIN_SPAWN_ANGLE_GAP = (20 * Math.PI) / 180;
 const INITIAL_HAZARD_COUNT = 0;
 const MAX_HAZARDS = 10;
+const DOUBLE_TAP_WINDOW_MS = 260;
+const SHOT_COOLDOWN = 1 / 6; // seconds per shot
+const PROJECTILE_SPEED = 700;
+const PROJECTILE_LIFETIME = 1.2;
+const PROJECTILE_RADIUS = 3.2;
+const MUZZLE_FLASH_LIFETIME = 0.12;
 
 const randomRange = (min, max) => Math.random() * (max - min) + min;
 const formatScore = (value) => Math.floor(value).toString();
@@ -233,6 +244,43 @@ const triggerShake = (strength = 5) => {
 
 const triggerFlash = (strength = 0.7) => {
   flash.alpha = Math.min(1, flash.alpha + strength);
+};
+
+const tryFireShot = () => {
+  if (gameState !== GameState.PLAYING) return;
+  const now = performance.now() / 1000;
+  if (now - lastShotTime < SHOT_COOLDOWN) return;
+
+  lastShotTime = now;
+  const centerX = viewportWidth / 2;
+  const centerY = viewportHeight / 2;
+  const dirX = Math.cos(player.angle);
+  const dirY = Math.sin(player.angle);
+  const speed = PROJECTILE_SPEED;
+  const proj = {
+    x: centerX + dirX * player.radius,
+    y: centerY + dirY * player.radius,
+    vx: dirX * speed,
+    vy: dirY * speed,
+    life: PROJECTILE_LIFETIME,
+  };
+  projectiles.push(proj);
+  muzzleFlashes.push({
+    x: proj.x,
+    y: proj.y,
+    life: MUZZLE_FLASH_LIFETIME,
+    maxLife: MUZZLE_FLASH_LIFETIME,
+  });
+};
+
+const checkDoubleTap = () => {
+  const nowMs = performance.now();
+  if (nowMs - lastTapTime <= DOUBLE_TAP_WINDOW_MS) {
+    tryFireShot();
+    lastTapTime = 0;
+  } else {
+    lastTapTime = nowMs;
+  }
 };
 
 const spawnHazard = () => {
@@ -311,6 +359,8 @@ const resetRun = () => {
   player.radialVelocity = -20;
   trail.length = 0;
   hazards.length = 0;
+  projectiles.length = 0;
+  muzzleFlashes.length = 0;
   flash.alpha = 0;
   shakeMagnitude = 0;
   score = 0;
@@ -397,6 +447,7 @@ const renderPlaying = (shakeOffset) => {
 
   renderTrail(shakeOffset);
   renderHazards(centerX, centerY, shakeOffset);
+  renderProjectiles(shakeOffset);
 
   // player
   ctx.save();
@@ -470,11 +521,41 @@ const renderHazards = (centerX, centerY, shakeOffset) => {
   ctx.restore();
 };
 
+const renderProjectiles = (shakeOffset) => {
+  if (!projectiles.length && !muzzleFlashes.length) return;
+  ctx.save();
+  ctx.lineCap = 'round';
+
+  // muzzle flashes
+  muzzleFlashes.forEach((flashFx) => {
+    const t = clamp(flashFx.life / flashFx.maxLife, 0, 1);
+    ctx.fillStyle = `rgba(255, 255, 255, ${0.4 * t})`;
+    ctx.beginPath();
+    ctx.arc(flashFx.x + shakeOffset.x, flashFx.y + shakeOffset.y, 6 * t, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // projectiles
+  projectiles.forEach((p) => {
+    ctx.fillStyle = '#a6f6ff';
+    ctx.shadowColor = '#a6f6ff';
+    ctx.shadowBlur = 12;
+    ctx.beginPath();
+    ctx.arc(p.x + shakeOffset.x, p.y + shakeOffset.y, PROJECTILE_RADIUS, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+  });
+
+  ctx.restore();
+};
+
 const render = (deltaTime) => {
   const backgroundAlpha = gameState === GameState.PLAYING ? (justEnteredPlaying ? 1 : 0.18) : 1;
   if (justEnteredPlaying) {
     justEnteredPlaying = false;
     trail.length = 0;
+    projectiles.length = 0;
+    muzzleFlashes.length = 0;
   }
 
   clearFrame(backgroundAlpha);
@@ -542,6 +623,65 @@ const updateScore = (deltaTime) => {
   const risk = riskGate * (radiusRisk * 0.6 + (radialSpeedRisk + angularSpeedRisk) * 0.5);
   const rate = 10; // base rate multiplier
   score += Math.max(0, risk) * rate * deltaTime;
+};
+
+const updateProjectiles = (deltaTime) => {
+  if (gameState !== GameState.PLAYING) {
+    projectiles.length = 0;
+    muzzleFlashes.length = 0;
+    return;
+  }
+
+  // fade muzzle flashes
+  for (let i = muzzleFlashes.length - 1; i >= 0; i -= 1) {
+    muzzleFlashes[i].life -= deltaTime;
+    if (muzzleFlashes[i].life <= 0) {
+      muzzleFlashes.splice(i, 1);
+    }
+  }
+
+  const centerX = viewportWidth / 2;
+  const centerY = viewportHeight / 2;
+  const margin = 40;
+
+  for (let i = projectiles.length - 1; i >= 0; i -= 1) {
+    const p = projectiles[i];
+    p.life -= deltaTime;
+    p.x += p.vx * deltaTime;
+    p.y += p.vy * deltaTime;
+
+    const offscreen =
+      p.life <= 0 ||
+      p.x < -margin ||
+      p.x > viewportWidth + margin ||
+      p.y < -margin ||
+      p.y > viewportHeight + margin;
+
+    let hit = false;
+    if (!offscreen) {
+      const projAngle = Math.atan2(p.y - centerY, p.x - centerX);
+      const projRadius = Math.hypot(p.x - centerX, p.y - centerY);
+      for (let h = hazards.length - 1; h >= 0; h -= 1) {
+        const hazard = hazards[h];
+        if (hazard.phase !== 'active') continue;
+        const radialHit = Math.abs(projRadius - hazard.radius) <= hazard.thickness + PROJECTILE_RADIUS;
+        const angularDiff = Math.atan2(Math.sin(projAngle - hazard.angle), Math.cos(projAngle - hazard.angle));
+        const withinArc = Math.abs(angularDiff) <= hazard.arcLength / 2 + (PROJECTILE_RADIUS / hazard.radius) * 1.3;
+        if (radialHit && withinArc) {
+          hazards.splice(h, 1);
+          triggerShake(3);
+          overheat = clamp(overheat - 0.08, 0, 1);
+          score += 25;
+          hit = true;
+          break;
+        }
+      }
+    }
+
+    if (offscreen || hit) {
+      projectiles.splice(i, 1);
+    }
+  }
 };
 
 const updatePlayer = (deltaTime) => {
@@ -670,6 +810,7 @@ const gameLoop = (timestamp) => {
   updatePlayer(deltaTime);
   updateOverheat(deltaTime);
   updateHazards(deltaTime);
+  updateProjectiles(deltaTime);
   updateScore(deltaTime);
   render(deltaTime);
   requestAnimationFrame(gameLoop);
