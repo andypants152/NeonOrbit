@@ -10,6 +10,7 @@ const ctx = canvas.getContext('2d');
 
 let viewportWidth = 0;
 let viewportHeight = 0;
+let backgroundGradient = null;
 let hasPointerInput = false;
 let pointerJustPressed = false;
 let enterWasPressed = false;
@@ -36,12 +37,24 @@ const resizeCanvas = () => {
   viewportWidth = width;
   viewportHeight = height;
 
+  const base = Math.min(viewportWidth, viewportHeight);
+  radiusBounds.min = clamp(base * 0.14, 60, 160);
+  radiusBounds.max = clamp(base * 0.48, 180, 420);
+  player.radius = clamp(player.radius, radiusBounds.min, radiusBounds.max);
+
   canvas.width = Math.floor(width * dpr);
   canvas.height = Math.floor(height * dpr);
   canvas.style.width = `${width}px`;
   canvas.style.height = `${height}px`;
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); // ensure 1 CSS pixel = 1 unit in canvas space
+
+  const centerX = viewportWidth / 2;
+  const centerY = viewportHeight / 2;
+  const maxRadius = Math.max(viewportWidth, viewportHeight) * 0.75;
+  backgroundGradient = ctx.createRadialGradient(centerX, centerY, maxRadius * 0.08, centerX, centerY, maxRadius);
+  backgroundGradient.addColorStop(0, 'rgba(31, 43, 61, 0.55)');
+  backgroundGradient.addColorStop(1, 'rgba(5, 7, 12, 0.95)');
 
   if (!hasPointerInput) {
     inputState.pointer.x = viewportWidth / 2;
@@ -129,17 +142,25 @@ window.addEventListener('keyup', (event) => {
   }
 });
 
-const clearFrame = () => {
-  ctx.clearRect(0, 0, viewportWidth, viewportHeight);
+const clearFrame = (backgroundAlpha = 1) => {
+  if (backgroundAlpha >= 1) {
+    ctx.clearRect(0, 0, viewportWidth, viewportHeight);
+  }
+  ctx.globalAlpha = backgroundAlpha;
   ctx.fillStyle = '#0b0e14';
   ctx.fillRect(0, 0, viewportWidth, viewportHeight);
+
+  ctx.fillStyle = backgroundGradient || '#0b0e14';
+  ctx.globalAlpha = Math.min(1, backgroundAlpha * 0.9);
+  ctx.fillRect(0, 0, viewportWidth, viewportHeight);
+  ctx.globalAlpha = 1;
 };
 
-const drawCenterPoint = () => {
+const drawCenterPoint = (centerX = viewportWidth / 2, centerY = viewportHeight / 2) => {
   const radius = 6;
   ctx.fillStyle = '#3e88ff';
   ctx.beginPath();
-  ctx.arc(viewportWidth / 2, viewportHeight / 2, radius, 0, Math.PI * 2);
+  ctx.arc(centerX, centerY, radius, 0, Math.PI * 2);
   ctx.fill();
 };
 
@@ -151,6 +172,39 @@ const GameState = {
 };
 
 let gameState = GameState.TITLE;
+let justEnteredPlaying = false;
+
+const player = {
+  angle: 0,
+  angularVelocity: 1.6, // radians per second
+  radius: 160,
+  radialVelocity: -20,
+};
+
+const PLAYER_DRAW_RADIUS = 10;
+const radiusBounds = { min: 80, max: 260 };
+const trail = [];
+const MAX_TRAIL_POINTS = 28;
+
+let shakeMagnitude = 0;
+const SHAKE_DECAY = 9; // per second
+
+const triggerShake = (strength = 5) => {
+  shakeMagnitude = Math.min(shakeMagnitude + strength, 12);
+};
+
+const sampleShake = (deltaTime) => {
+  if (shakeMagnitude <= 0.01) {
+    return { x: 0, y: 0 };
+  }
+  shakeMagnitude *= Math.exp(-SHAKE_DECAY * deltaTime);
+  const angle = Math.random() * Math.PI * 2;
+  const magnitude = shakeMagnitude;
+  return {
+    x: Math.cos(angle) * magnitude,
+    y: Math.sin(angle) * magnitude,
+  };
+};
 
 const consumeStartInput = () => {
   const pointerStart = pointerJustPressed;
@@ -187,8 +241,62 @@ const renderTitle = () => {
   ]);
 };
 
-const renderPlaying = () => {
-  drawCenterPoint();
+const renderTrail = (shakeOffset) => {
+  if (trail.length < 2) return;
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  for (let i = trail.length - 1; i > 0; i -= 1) {
+    const p1 = trail[i];
+    const p0 = trail[i - 1];
+    const t = i / trail.length;
+    ctx.strokeStyle = `rgba(92, 244, 255, ${t * 0.28})`;
+    ctx.lineWidth = 2 + t * 3;
+    ctx.beginPath();
+    ctx.moveTo(p0.x + shakeOffset.x, p0.y + shakeOffset.y);
+    ctx.lineTo(p1.x + shakeOffset.x, p1.y + shakeOffset.y);
+    ctx.stroke();
+  }
+  ctx.restore();
+};
+
+const renderPlaying = (shakeOffset) => {
+  const baseCenterX = viewportWidth / 2;
+  const baseCenterY = viewportHeight / 2;
+  const playerWorldX = baseCenterX + Math.cos(player.angle) * player.radius;
+  const playerWorldY = baseCenterY + Math.sin(player.angle) * player.radius;
+
+  trail.push({ x: playerWorldX, y: playerWorldY });
+  if (trail.length > MAX_TRAIL_POINTS) {
+    trail.shift();
+  }
+
+  const centerX = baseCenterX + shakeOffset.x;
+  const centerY = baseCenterY + shakeOffset.y;
+  const x = playerWorldX + shakeOffset.x;
+  const y = playerWorldY + shakeOffset.y;
+
+  // core point
+  drawCenterPoint(centerX, centerY);
+
+  // orbit line (subtle)
+  ctx.strokeStyle = 'rgba(62, 136, 255, 0.35)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(centerX, centerY, player.radius, 0, Math.PI * 2);
+  ctx.stroke();
+
+  renderTrail(shakeOffset);
+
+  // player
+  ctx.save();
+  ctx.fillStyle = '#5cf4ff';
+  ctx.shadowColor = '#5cf4ff';
+  ctx.shadowBlur = 22;
+  ctx.beginPath();
+  ctx.arc(x, y, PLAYER_DRAW_RADIUS, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
 };
 
 const renderPaused = () => {
@@ -200,15 +308,24 @@ const renderGameOver = () => {
 };
 
 const render = (deltaTime) => {
-  void deltaTime; // placeholder until game logic uses timing
-  clearFrame();
+  updatePlayer(deltaTime);
+
+  const backgroundAlpha = gameState === GameState.PLAYING ? (justEnteredPlaying ? 1 : 0.18) : 1;
+  if (justEnteredPlaying) {
+    justEnteredPlaying = false;
+    trail.length = 0;
+  }
+
+  clearFrame(backgroundAlpha);
+
+  const shakeOffset = gameState === GameState.PLAYING ? sampleShake(deltaTime) : { x: 0, y: 0 };
 
   switch (gameState) {
     case GameState.TITLE:
       renderTitle();
       break;
     case GameState.PLAYING:
-      renderPlaying();
+      renderPlaying(shakeOffset);
       break;
     case GameState.PAUSED:
       renderPaused();
@@ -224,7 +341,39 @@ const render = (deltaTime) => {
 const updateState = () => {
   if (gameState === GameState.TITLE && consumeStartInput()) {
     gameState = GameState.PLAYING;
+    justEnteredPlaying = true;
   }
+};
+
+const updatePlayer = (deltaTime) => {
+  if (gameState !== GameState.PLAYING) {
+    return;
+  }
+
+  const outwardAccel = 220;
+  const inwardAccel = 120;
+  const radialDamping = 0.9;
+
+  if (inputState.isPressed) {
+    player.radialVelocity += outwardAccel * deltaTime;
+  } else {
+    player.radialVelocity -= inwardAccel * deltaTime;
+  }
+
+  player.radialVelocity *= Math.pow(radialDamping, deltaTime * 60); // gentle damping
+
+  player.radius += player.radialVelocity * deltaTime;
+  if (player.radius < radiusBounds.min) {
+    player.radius = radiusBounds.min;
+    player.radialVelocity = Math.max(0, player.radialVelocity);
+    triggerShake(6);
+  } else if (player.radius > radiusBounds.max) {
+    player.radius = radiusBounds.max;
+    player.radialVelocity = Math.min(0, player.radialVelocity);
+    triggerShake(6);
+  }
+
+  player.angle += player.angularVelocity * deltaTime;
 };
 
 let lastTime = performance.now();
