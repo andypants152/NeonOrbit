@@ -19,4 +19,5 @@ body {
   display: block;
   flex: 1 1 auto;
   background: transparent;
+  touch-action: none;
 }
