@@ -16,6 +16,10 @@ let pointerJustPressed = false;
 let enterWasPressed = false;
 let score = 0;
 let highScore = 0;
+let restartReadyTime = 0;
+let overheat = 0;
+let runTime = 0;
+let hazardSpawnTimer = 0;
 
 const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
 
@@ -192,6 +196,12 @@ let shakeMagnitude = 0;
 const SHAKE_DECAY = 9; // per second
 const hazards = [];
 const flash = { alpha: 0 };
+const GAMEOVER_RESTART_DELAY = 3; // seconds
+const HAZARD_WARNING_DURATION = 0.8; // seconds
+const MIN_SPAWN_RADIUS_GAP = 60;
+const MIN_SPAWN_ANGLE_GAP = (20 * Math.PI) / 180;
+const INITIAL_HAZARD_COUNT = 0;
+const MAX_HAZARDS = 10;
 
 const randomRange = (min, max) => Math.random() * (max - min) + min;
 const formatScore = (value) => Math.floor(value).toString();
@@ -223,6 +233,53 @@ const triggerShake = (strength = 5) => {
 
 const triggerFlash = (strength = 0.7) => {
   flash.alpha = Math.min(1, flash.alpha + strength);
+};
+
+const spawnHazard = () => {
+  if (hazards.length >= MAX_HAZARDS) return false;
+
+  const tries = 12;
+  const radiusSpan = radiusBounds.max - radiusBounds.min;
+  for (let attempt = 0; attempt < tries; attempt += 1) {
+    const radius = randomRange(radiusBounds.min + 30, radiusBounds.max - 20);
+    if (Math.abs(radius - player.radius) < MIN_SPAWN_RADIUS_GAP) continue;
+
+    const angle = randomRange(0, Math.PI * 2);
+    const angleDiff = Math.abs(Math.atan2(Math.sin(angle - player.angle), Math.cos(angle - player.angle)));
+    if (angleDiff < MIN_SPAWN_ANGLE_GAP) continue;
+
+    const arcLength = randomRange(0.35, 0.8);
+    const angularVelocity = randomRange(-1.6, 1.6);
+    const thickness = randomRange(10, 18);
+    const radialVelocity = randomRange(-12, 12);
+    hazards.push({
+      radius,
+      arcLength,
+      angularVelocity,
+      angle,
+      thickness,
+      radialVelocity,
+      phase: 'warning',
+      phaseTime: 0,
+      warningDuration: HAZARD_WARNING_DURATION,
+    });
+    return true;
+  }
+  return false;
+};
+
+const enterGameOver = () => {
+  gameState = GameState.GAMEOVER;
+  restartReadyTime = performance.now() + GAMEOVER_RESTART_DELAY * 1000;
+  pointerJustPressed = false;
+  enterWasPressed = inputState.enterPressed;
+
+  if (score > highScore) {
+    highScore = score;
+    saveHighScore();
+  }
+  triggerShake(12);
+  triggerFlash(0.9);
 };
 
 const sampleShake = (deltaTime) => {
@@ -257,15 +314,13 @@ const resetRun = () => {
   flash.alpha = 0;
   shakeMagnitude = 0;
   score = 0;
+  restartReadyTime = 0;
+  overheat = 0;
+  runTime = 0;
+  hazardSpawnTimer = 0;
 
-  const hazardCount = 6;
-  for (let i = 0; i < hazardCount; i += 1) {
-    const radius = randomRange(radiusBounds.min + 30, radiusBounds.max - 20);
-    const arcLength = randomRange(0.35, 0.8);
-    const angularVelocity = randomRange(-1.8, 1.8);
-    const angle = randomRange(0, Math.PI * 2);
-    const thickness = randomRange(10, 18);
-    hazards.push({ radius, arcLength, angularVelocity, angle, thickness });
+  for (let i = 0; i < INITIAL_HAZARD_COUNT; i += 1) {
+    spawnHazard();
   }
 };
 
@@ -362,6 +417,18 @@ const renderPlaying = (shakeOffset) => {
   ctx.fillText(`Score: ${formatScore(score)}`, 16 + shakeOffset.x, 16 + shakeOffset.y);
   ctx.font = '400 14px "Segoe UI", "Helvetica Neue", Arial, sans-serif';
   ctx.fillText(`High: ${formatScore(highScore)}`, 16 + shakeOffset.x, 38 + shakeOffset.y);
+
+  // overheat bar
+  const barX = 16 + shakeOffset.x;
+  const barY = 60 + shakeOffset.y;
+  const barWidth = 120;
+  const barHeight = 8;
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+  ctx.fillRect(barX, barY, barWidth, barHeight);
+  ctx.fillStyle = 'rgba(255, 96, 122, 0.85)';
+  ctx.fillRect(barX, barY, barWidth * clamp(overheat, 0, 1), barHeight);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.15)';
+  ctx.strokeRect(barX, barY, barWidth, barHeight);
   ctx.restore();
 };
 
@@ -370,20 +437,26 @@ const renderPaused = () => {
 };
 
 const renderGameOver = () => {
+  const remainingMs = restartReadyTime - performance.now();
+  const countdown = Math.max(0, Math.ceil(remainingMs / 1000));
+  const prompt = countdown > 0 ? `Tap to restart in ${countdown}...` : 'Tap or press Enter to restart';
+
   drawStackedText([
     { text: 'Game Over', font: '700 28px "Segoe UI", "Helvetica Neue", Arial, sans-serif' },
     { text: `Score: ${formatScore(score)}`, font: '600 18px "Segoe UI", "Helvetica Neue", Arial, sans-serif' },
     { text: `High Score: ${formatScore(highScore)}`, font: '400 16px "Segoe UI", "Helvetica Neue", Arial, sans-serif' },
+    { text: prompt, font: '400 16px "Segoe UI", "Helvetica Neue", Arial, sans-serif' },
   ]);
 };
 
 const renderHazards = (centerX, centerY, shakeOffset) => {
   if (!hazards.length) return;
   ctx.save();
-  ctx.strokeStyle = 'rgba(255, 96, 122, 0.8)';
   ctx.lineCap = 'round';
   hazards.forEach((hazard) => {
-    ctx.lineWidth = hazard.thickness;
+    const isWarning = hazard.phase === 'warning';
+    ctx.lineWidth = isWarning ? Math.max(8, hazard.thickness * 0.8) : hazard.thickness;
+    ctx.strokeStyle = isWarning ? 'rgba(255, 160, 196, 0.35)' : 'rgba(255, 96, 122, 0.8)';
     ctx.beginPath();
     ctx.arc(
       centerX + shakeOffset.x,
@@ -398,9 +471,6 @@ const renderHazards = (centerX, centerY, shakeOffset) => {
 };
 
 const render = (deltaTime) => {
-  updatePlayer(deltaTime);
-  updateHazards(deltaTime);
-
   const backgroundAlpha = gameState === GameState.PLAYING ? (justEnteredPlaying ? 1 : 0.18) : 1;
   if (justEnteredPlaying) {
     justEnteredPlaying = false;
@@ -443,17 +513,35 @@ const updateState = () => {
     gameState = GameState.PLAYING;
     justEnteredPlaying = true;
     resetRun();
-  } else if (gameState === GameState.GAMEOVER && consumeStartInput()) {
-    gameState = GameState.PLAYING;
-    justEnteredPlaying = true;
-    resetRun();
+  } else if (gameState === GameState.GAMEOVER) {
+    const canRestart = performance.now() >= restartReadyTime;
+    if (canRestart && consumeStartInput()) {
+      gameState = GameState.PLAYING;
+      justEnteredPlaying = true;
+      resetRun();
+    } else {
+      // keep edge tracking fresh while waiting
+      enterWasPressed = inputState.enterPressed;
+      pointerJustPressed = false;
+    }
   }
 };
 
 const updateScore = (deltaTime) => {
   if (gameState !== GameState.PLAYING) return;
-  const rate = 12; // points per second
-  score += rate * deltaTime;
+  const span = radiusBounds.max - radiusBounds.min || 1;
+  const radiusNorm = clamp((player.radius - radiusBounds.min) / span, 0, 1);
+
+  const innerPenalty = 0.2;
+  const riskGate = clamp((radiusNorm - innerPenalty) / (1 - innerPenalty), 0, 1);
+
+  const radialSpeedRisk = Math.abs(player.radialVelocity) / 140;
+  const angularSpeedRisk = Math.abs(player.angularVelocity) / 2.2;
+  const radiusRisk = radiusNorm * 1.4;
+
+  const risk = riskGate * (radiusRisk * 0.6 + (radialSpeedRisk + angularSpeedRisk) * 0.5);
+  const rate = 10; // base rate multiplier
+  score += Math.max(0, risk) * rate * deltaTime;
 };
 
 const updatePlayer = (deltaTime) => {
@@ -476,15 +564,48 @@ const updatePlayer = (deltaTime) => {
   player.radius += player.radialVelocity * deltaTime;
   if (player.radius < radiusBounds.min) {
     player.radius = radiusBounds.min;
+    const impact = Math.abs(player.radialVelocity);
     player.radialVelocity = Math.max(0, player.radialVelocity);
-    triggerShake(6);
+    if (impact > 10) {
+      triggerShake(clamp(impact / 20, 2, 6));
+    }
   } else if (player.radius > radiusBounds.max) {
     player.radius = radiusBounds.max;
+    const impact = Math.abs(player.radialVelocity);
     player.radialVelocity = Math.min(0, player.radialVelocity);
-    triggerShake(6);
+    if (impact > 10) {
+      triggerShake(clamp(impact / 20, 2, 6));
+    }
   }
 
   player.angle += player.angularVelocity * deltaTime;
+};
+
+const updateOverheat = (deltaTime) => {
+  if (gameState !== GameState.PLAYING) return;
+
+  const span = radiusBounds.max - radiusBounds.min || 1;
+  const radiusNorm = clamp((player.radius - radiusBounds.min) / span, 0, 1);
+
+  const innerZone = 0.25;
+  const outerZone = 0.85;
+  let delta = -0.05; // passive cooling
+
+  if (radiusNorm < innerZone) {
+    const pressure = 1 - radiusNorm / innerZone; // 0..1 as you approach min
+    delta += pressure * 0.8;
+  } else if (radiusNorm > outerZone) {
+    const pressure = (radiusNorm - outerZone) / (1 - outerZone); // 0..1 near max
+    delta += pressure * 0.65;
+  } else if (radiusNorm > 0.45 && radiusNorm < 0.75) {
+    delta -= 0.04; // extra cooling in the safer middle band
+  }
+
+  overheat += delta * deltaTime;
+  overheat = clamp(overheat, 0, 1);
+  if (overheat >= 1) {
+    enterGameOver();
+  }
 };
 
 const updateHazards = (deltaTime) => {
@@ -494,23 +615,45 @@ const updateHazards = (deltaTime) => {
   const centerY = viewportHeight / 2;
 
   for (const hazard of hazards) {
+    hazard.phaseTime += deltaTime;
+    if (hazard.phase === 'warning' && hazard.phaseTime >= hazard.warningDuration) {
+      hazard.phase = 'active';
+      hazard.phaseTime = 0;
+    }
+
     hazard.angle += hazard.angularVelocity * deltaTime;
     hazard.angle = (hazard.angle + Math.PI * 2) % (Math.PI * 2);
 
-    const radialHit = Math.abs(player.radius - hazard.radius) <= hazard.thickness + PLAYER_DRAW_RADIUS;
+    hazard.radius += hazard.radialVelocity * deltaTime;
+    const innerLimit = radiusBounds.min + 20;
+    const outerLimit = radiusBounds.max - 15;
+    if (hazard.radius < innerLimit) {
+      hazard.radius = innerLimit;
+      hazard.radialVelocity = Math.abs(hazard.radialVelocity);
+    } else if (hazard.radius > outerLimit) {
+      hazard.radius = outerLimit;
+      hazard.radialVelocity = -Math.abs(hazard.radialVelocity);
+    }
 
+    if (hazard.phase !== 'active') continue;
+
+    const radialHit = Math.abs(player.radius - hazard.radius) <= hazard.thickness + PLAYER_DRAW_RADIUS;
     const angularDiff = Math.atan2(Math.sin(player.angle - hazard.angle), Math.cos(player.angle - hazard.angle));
     const withinArc = Math.abs(angularDiff) <= hazard.arcLength / 2 + (PLAYER_DRAW_RADIUS / hazard.radius) * 1.2;
 
     if (radialHit && withinArc) {
-      gameState = GameState.GAMEOVER;
-      if (score > highScore) {
-        highScore = score;
-        saveHighScore();
-      }
-      triggerShake(12);
-      triggerFlash(0.9);
+      enterGameOver();
       break;
+    }
+  }
+
+  hazardSpawnTimer += deltaTime;
+  const spawnInterval = Math.max(1.1, 2.6 - runTime * 0.05);
+  if (hazardSpawnTimer >= spawnInterval) {
+    if (spawnHazard()) {
+      hazardSpawnTimer = 0;
+    } else {
+      hazardSpawnTimer = spawnInterval * 0.5; // retry soon if blocked
     }
   }
 };
@@ -521,6 +664,12 @@ const gameLoop = (timestamp) => {
   lastTime = timestamp;
 
   updateState();
+  if (gameState === GameState.PLAYING) {
+    runTime += deltaTime;
+  }
+  updatePlayer(deltaTime);
+  updateOverheat(deltaTime);
+  updateHazards(deltaTime);
   updateScore(deltaTime);
   render(deltaTime);
   requestAnimationFrame(gameLoop);
